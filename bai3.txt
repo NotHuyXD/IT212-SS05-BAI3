@@ -1,0 +1,160 @@
+1. Phân tích các lỗ hổng nghiêm trọng của mã nguồn ban đầuMặc dù đoạn code trên có vẻ hoạt động trong điều kiện lý tưởng (Happy Path), nó chứa đựng những rủi ro chí mạng khiến hệ thống ngân hàng có thể thất thoát tiền hoặc sập nguồn khi đưa lên Production:Thiếu Quản lý Giao dịch (Transaction Management): Đây là lỗi nghiêm trọng nhất. Hàm transfer thực hiện hai lệnh save riêng biệt. Nếu lệnh save(from) thành công nhưng hệ thống bị sập mạng hoặc lỗi database ngay trước lệnh save(to), tài khoản gửi sẽ bị trừ tiền nhưng tài khoản nhận không hề nhận được tiền. Hệ thống vi phạm tính nguyên tử (Atomicity) của tính chất ACID.Lỗi NullPointerException (NPE): Hàm sử dụng .orElse(null). Nếu một trong hai Id tài khoản không tồn tại trong database, biến from hoặc to sẽ nhận giá trị null. Ngay dòng tiếp theo, việc gọi from.getBalance() sẽ gây sập ứng dụng ngay lập tức do NPE.Thiếu Validation dữ liệu đầu vào: * Hàm không kiểm tra nếu số tiền amount <= 0. Kẻ xấu có thể truyền amount = -1000000 để tự cộng tiền vào tài khoản của mình và trừ tiền tài khoản khác.Hàm không kiểm tra xem số dư tài khoản gửi có đủ hay không (from.getBalance() < amount). Điều này cho phép tài khoản rút âm tiền vô hạn.Sai lệch kiểu dữ liệu tiền tệ: Sử dụng kiểu dữ liệu double cho số tiền (amount) và số dư (balance) là một điều tối kỵ trong ngành tài chính. Phép toán dấu phẩy động của double sẽ gây ra các sai số làm tròn nhỏ (ví dụ: $0.1 + 0.2 = 0.30000000000000004$), tích lũy lâu dài dẫn đến lệch sổ sách kế toán.Thiếu Logging và Tra cứu lỗi: Hệ thống không hề ghi nhận bất kỳ dấu vết (log) nào về việc: Ai chuyển cho ai, bao nhiêu tiền, vào lúc nào, và nếu lỗi thì lỗi ở đâu. Việc này khiến việc kiểm toán (Audit) hệ thống trở nên bất khả thi.2. Thiết kế chuỗi Prompt Cải tiến đầu ra (Refinement Loop)Vòng 1: Tối ưu tính bền vững (Robustness)Prompt: "Bạn là một Chuyên gia Đánh giá Mã nguồn (Code Reviewer). Hãy giúp tôi tối ưu hàm transfer trong lớp AccountService dưới đây để tăng tính bền vững (Robustness).Javapublic class AccountService {
+    private AccountRepository accountRepository;
+    public void transfer(Long fromAccountId, Long toAccountId, double amount) {
+        Account from = accountRepository.findById(fromAccountId).orElse(null);
+        Account to = accountRepository.findById(toAccountId).orElse(null);
+        from.setBalance(from.getBalance() - amount);
+        to.setBalance(to.getBalance() + amount);
+        accountRepository.save(from);
+        accountRepository.save(to);
+    }
+}
+Yêu cầu Vòng 1:Thay đổi kiểu dữ liệu tiền tệ từ double sang BigDecimal để đảm bảo độ chính xác tài chính.Thêm kiểm tra validation đầu vào: Nếu from hoặc to bị null, ném ra AccountNotFoundException. Nếu amount nhỏ hơn hoặc bằng 0, ném ra InvalidArgumentException. Nếu tài khoản gửi không đủ số dư, ném ra InsufficientBalanceException.Trình bày đoạn mã nguồn sau khi sửa đổi."Vòng 2: Tối ưu cấu trúc và Khả năng bảo trì (Maintainability & Clean Code)Prompt: "Dựa trên đoạn mã nguồn đã sửa đổi ở Vòng 1, hãy tiếp tục nâng cấp lớp AccountService này lên tiêu chuẩn Enterprise Ready của Spring Boot nhằm tối ưu khả năng bảo trì.Yêu cầu Vòng 2:Tích hợp thư viện Lombok bằng cách sử dụng @Service, @RequiredArgsConstructor để tự động tiêm phụ thuộc (Dependency Injection) cho AccountRepository qua constructor, thay thế cơ chế thủ công.Sử dụng annotation @Transactional(rollbackFor = Exception.class) của Spring Framework để bọc toàn bộ hàm transfer, đảm bảo tính nguyên tử (Atomicity) của giao dịch ngân hàng, tự động rollback nếu xảy ra bất kỳ runtime hoặc checked exception nào.Tích hợp @Slf4j từ Lombok để ghi log chuyên nghiệp ở các mức độ: info khi bắt đầu/hoàn thành giao dịch thành công, và error kèm theo thông tin chi tiết khi giao dịch thất bại."Vòng 3: Tinh chỉnh Ngữ cảnh Đặc thù (Context-specific Tuning)Prompt: "Đây là vòng tinh chỉnh cuối cùng để đưa đoạn mã nguồn ở Vòng 2 vào Production.Yêu cầu Vòng 3:Thay vì kiểu trả về void, hãy thay đổi hàm thành trả về một đối tượng chứa cấu trúc kết quả có tên là TransactionResult gồm các trường: transactionId (UUID tự sinh), status (String: SUCCESS/FAILED), message (String), và timestamp (LocalDateTime).Viết một lớp kiểm thử JUnit 5 phối hợp với Mockito đặt tên là AccountServiceTest để bao phủ kịch bản chuyển tiền THẤT BẠI do tài khoản nguồn không đủ số dư (InsufficientBalanceException). Đảm bảo kiểm tra xem giao dịch có thực sự không thực hiện lưu vào database (verify save không được gọi) khi lỗi xảy ra để chứng minh tính an toàn.Trình bày cả 2 file mã nguồn Java sạch đẹp vào các khối code Markdown."3. Mã nguồn Java và JUnit Test Case tối ưu sau 3 vòng cải tiếnLớp định nghĩa Kết quả Giao dịch (TransactionResult)Javapackage com.bank.dto;
+
+import lombok.Builder;
+import lombok.Getter;
+import java.time.LocalDateTime;
+import java.util.UUID;
+
+@Getter
+@Builder
+public class TransactionResult {
+    private final UUID transactionId;
+    private final String status;
+    private final String message;
+    private final LocalDateTime timestamp;
+}
+Lớp Dịch vụ hoàn chỉnh (AccountService)Javapackage com.bank.service;
+
+import com.bank.dto.TransactionResult;
+import com.bank.entity.Account;
+import com.bank.exception.AccountNotFoundException;
+import com.bank.exception.InvalidArgumentException;
+import com.bank.exception.InsufficientBalanceException;
+import com.bank.repository.AccountRepository;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.UUID;
+
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class AccountService {
+
+    private final AccountRepository accountRepository;
+
+    /**
+     * Thực hiện chuyển tiền bất đồng bộ/đồng bộ an toàn giữa 2 tài khoản ngân hàng.
+     * Đảm bảo tính toàn vẹn dữ liệu ACID qua cơ chế Transaction.
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public TransactionResult transfer(Long fromAccountId, Long toAccountId, BigDecimal amount) {
+        UUID txId = UUID.randomUUID();
+        log.info("[TxID: {}] Bắt đầu yêu cầu chuyển tiền: Từ cụm TK {} -> Đến cụm TK {} với số tiền: {}", 
+                txId, fromAccountId, toAccountId, amount);
+
+        try {
+            // 1. Validation số tiền giao dịch
+            if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
+                log.error("[TxID: {}] Giao dịch thất bại: Số tiền không hợp lệ.", txId);
+                throw new InvalidArgumentException("Số tiền chuyển phải lớn hơn 0.");
+            }
+
+            // 2. Tìm kiếm và kiểm tra sự tồn tại của các tài khoản
+            Account fromAccount = accountRepository.findById(fromAccountId)
+                    .orElseThrow(() -> new AccountNotFoundException("Không tìm thấy tài khoản nguồn ID: " + fromAccountId));
+
+            Account toAccount = accountRepository.findById(toAccountId)
+                    .orElseThrow(() -> new AccountNotFoundException("Không tìm thấy tài khoản đích ID: " + toAccountId));
+
+            // 3. Kiểm tra điều kiện số dư tài khoản gửi
+            if (fromAccount.getBalance().compareTo(amount) < 0) {
+                log.error("[TxID: {}] Giao dịch thất bại: Tài khoản nguồn {} không đủ số dư. Số dư hiện tại: {}", 
+                        txId, fromAccountId, fromAccount.getBalance());
+                throw new InsufficientBalanceException("Số dư tài khoản không đủ để thực hiện giao dịch.");
+            }
+
+            // 4. Trừ tiền tài khoản nguồn và cộng tiền tài khoản đích
+            fromAccount.setBalance(fromAccount.getBalance().subtract(amount));
+            toAccount.setBalance(toAccount.getBalance().add(amount));
+
+            // 5. Lưu cập nhật xuống Cơ sở dữ liệu
+            accountRepository.save(fromAccount);
+            accountRepository.save(toAccount);
+
+            log.info("[TxID: {}] Giao dịch thành công hoàn toàn.", txId);
+
+            return TransactionResult.builder()
+                    .transactionId(txId)
+                    .status("SUCCESS")
+                    .message("Chuyển tiền thành công.")
+                    .timestamp(LocalDateTime.now())
+                    .build();
+
+        } catch (Exception e) {
+            log.error("[TxID: {}] Lỗi hệ thống phát sinh trong quá trình chuyển tiền: {}", txId, e.getMessage());
+            throw e; // Re-throw để Spring @Transactional kích hoạt cơ chế Rollback dữ liệu tự động
+        }
+    }
+}
+Lớp Kiểm thử Unit Test (AccountServiceTest)Javapackage com.bank.service;
+
+import com.bank.entity.Account;
+import com.bank.exception.InsufficientBalanceException;
+import com.bank.repository.AccountRepository;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import java.math.BigDecimal;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+class AccountServiceTest {
+
+    @Mock
+    private AccountRepository accountRepository;
+
+    @InjectMocks
+    private AccountService accountService;
+
+    @Test
+    @DisplayName("Nên ném ngoại lệ InsufficientBalanceException và chặn lưu DB khi tài khoản không đủ số dư")
+    void testTransfer_FailedDueToInsufficientBalance() {
+        // Arrange (Thiết lập dữ liệu giả định ban đầu)
+        Long fromId = 1L;
+        Long toId = 2L;
+        BigDecimal transferAmount = new BigDecimal("500000"); // Cần chuyển 500k
+
+        Account mockFromAccount = new Account();
+        mockFromAccount.setId(fromId);
+        mockFromAccount.setBalance(new BigDecimal("200000")); // Tài khoản nguồn chỉ có 200k
+
+        Account mockToAccount = new Account();
+        mockToAccount.setId(toId);
+        mockToAccount.setBalance(new BigDecimal("1000000")); // Tài khoản đích có 1M
+
+        // Cấu hình Mockito mock hành vi tìm kiếm database
+        when(accountRepository.findById(fromId)).thenReturn(Optional.of(mockFromAccount));
+        when(accountRepository.findById(toId)).thenReturn(Optional.of(mockToAccount));
+
+        // Act & Assert (Thực thi hành động kiểm tra kết quả)
+        assertThrows(InsufficientBalanceException.class, () -> {
+            accountService.transfer(fromId, toId, transferAmount);
+        }, "Hệ thống bắt buộc phải ném InsufficientBalanceException khi số dư nhỏ hơn số tiền chuyển.");
+
+        // Biện chứng an toàn: Đảm bảo khi lỗi xảy ra, hàm save tuyệt đối KHÔNG được gọi
+        verify(accountRepository, never()).save(any(Account.class));
+    }
+}
